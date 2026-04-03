@@ -1,0 +1,953 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TeamSchedule</title>
+  
+  <!-- Tailwind CSS の読み込み -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  
+  <!-- 各種パッケージをブラウザ上で読み込む設定 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "lucide-react": "https://esm.sh/lucide-react@0.344.0?deps=react@18.2.0",
+        "firebase/app": "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js"
+      }
+    }
+  </script>
+  
+  <!-- JSXをブラウザ上で変換するツール -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in {
+      animation: fadeIn 0.4s ease-out forwards;
+    }
+    input[type="date"] {
+      -webkit-appearance: none;
+    }
+    .date-picker-wrapper input[type="date"]::-webkit-calendar-picker-indicator {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      cursor: pointer;
+      opacity: 0;
+    }
+    ::-webkit-scrollbar {
+      height: 8px;
+      width: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #f1f1f1; 
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #d1d5db; 
+      border-radius: 4px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: #9ca3af; 
+    }
+  </style>
+</head>
+<body class="bg-gray-50/50 font-sans text-gray-900 pb-12">
+  
+  <div id="root"></div>
+
+  <!-- ここから下がアプリのプログラム本体です -->
+  <script type="text/babel" data-type="module">
+    import React, { useState, useEffect } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { 
+      Calendar, 
+      Plus, 
+      Trash2, 
+      Users, 
+      CalendarCheck, 
+      ArrowLeft, 
+      Copy, 
+      CheckCircle2,
+      Loader2,
+      Trash,
+      Edit3,
+      Clock
+    } from 'lucide-react';
+
+    // --- Firebase の初期設定 ---
+    import { initializeApp } from 'firebase/app';
+    import { getAuth, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+    import { getFirestore, collection, doc, addDoc, updateDoc, onSnapshot } from 'firebase/firestore';
+
+    // ⚠️ GitHub公開前に、ご自身のFirebaseプロジェクトの設定に書き換えてください
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    function App() {
+      const [user, setUser] = useState(null);
+      const [isInitializing, setIsInitializing] = useState(true);
+      
+      const searchParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+      const initialEventId = searchParams.get('eventId');
+      
+      const [eventId, setEventId] = useState(initialEventId);
+      const [currentView, setCurrentView] = useState(initialEventId ? 'event' : 'create');
+      
+      const [eventData, setEventData] = useState(null);
+
+      const [eventDetails, setEventDetails] = useState({
+        title: '',
+        description: '',
+        deadline: '',
+        slots: [
+          { id: '1', text: '4/15(月) 13:00〜14:00' },
+          { id: '2', text: '4/16(火) 15:00〜16:00' },
+          { id: '3', text: '4/17(水) 10:00〜11:00' }
+        ]
+      });
+
+      const [activeTab, setActiveTab] = useState('answer');
+      const [voterName, setVoterName] = useState('');
+      const [votes, setVotes] = useState({});
+      const [copied, setCopied] = useState(false);
+      const [joinEventId, setJoinEventId] = useState('');
+      
+      const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+
+      // 1. 認証の初期化
+      useEffect(() => {
+        const initAuth = async () => {
+          try {
+            await signInAnonymously(auth);
+          } catch (error) {
+            console.error("認証エラー:", error);
+          }
+        };
+        initAuth();
+
+        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+          setUser(currentUser);
+          setIsInitializing(false);
+        });
+
+        return () => unsubscribe();
+      }, []);
+
+      // 2. イベントデータのリアルタイム取得
+      useEffect(() => {
+        if (!user || !eventId) {
+          setIsInitializing(false);
+          return;
+        }
+
+        const docRef = doc(db, 'events', eventId);
+        
+        const unsubscribe = onSnapshot(docRef, (snapshot) => {
+          setIsInitializing(false);
+          
+          if (snapshot.exists()) {
+            const data = snapshot.data();
+            setEventData(data);
+            setCurrentView('event');
+          } else {
+            alert('入力されたイベントが見つかりませんでした。URLが正しいか確認してください。');
+            setEventId(null);
+            setEventData(null);
+            setCurrentView('create');
+            try { window.history.pushState({}, '', window.location.pathname); } catch (err) {}
+          }
+        }, (error) => {
+          console.error("データ取得エラー:", error);
+          setIsInitializing(false);
+          alert('データの読み込み中にエラーが発生しました。');
+        });
+
+        return () => unsubscribe();
+      }, [user, eventId]);
+
+      const myResponse = eventData?.responses?.find(r => r.uid === user?.uid);
+
+      useEffect(() => {
+        if (eventData && user && activeTab === 'answer') {
+          if (myResponse) {
+            setVoterName(myResponse.name);
+            setVotes(myResponse.votes);
+          } else if (Object.keys(votes).length === 0 || !voterName) {
+            const initialVotes = {};
+            eventData.slots.forEach(slot => { initialVotes[slot.id] = 'ok'; });
+            setVotes(initialVotes);
+          }
+        }
+      }, [eventData, user, activeTab, myResponse]);
+
+      const handleCreateEvent = async (e) => {
+        e.preventDefault();
+        if (!user) return;
+        if (!eventDetails.title.trim()) {
+          alert('イベント名を入力してください');
+          return;
+        }
+        
+        const filteredSlots = eventDetails.slots.filter(slot => slot.text.trim() !== '');
+        if (filteredSlots.length === 0) return;
+
+        setIsInitializing(true);
+
+        const newEvent = {
+          title: eventDetails.title,
+          description: eventDetails.description,
+          deadline: eventDetails.deadline,
+          slots: filteredSlots,
+          responses: [],
+          createdAt: new Date().toISOString(),
+          createdBy: user.uid
+        };
+
+        try {
+          const eventsRef = collection(db, 'events');
+          const docRef = await addDoc(eventsRef, newEvent);
+          
+          const newUrl = window.location.pathname + '?eventId=' + docRef.id;
+          try { window.history.pushState({ path: newUrl }, '', newUrl); } catch (err) {}
+          
+          setEventId(docRef.id);
+          setIsInitializing(false);
+        } catch (error) {
+          console.error("イベント作成エラー:", error);
+          setIsInitializing(false);
+          alert("イベントの作成時にエラーが発生しました。");
+        }
+      };
+
+      const submitResponse = async (e) => {
+        e.preventDefault();
+        if (!user || !eventId || !voterName.trim()) return;
+
+        const newResponse = {
+          id: myResponse ? myResponse.id : Date.now().toString() + Math.random().toString(36).substring(7),
+          uid: user.uid,
+          name: voterName,
+          votes: { ...votes },
+          timestamp: new Date().toISOString()
+        };
+
+        try {
+          const docRef = doc(db, 'events', eventId);
+          const otherResponses = (eventData.responses || []).filter(r => r.uid !== user.uid);
+          
+          await updateDoc(docRef, {
+            responses: [...otherResponses, newResponse]
+          });
+          
+          setActiveTab('results');
+        } catch (error) {
+          console.error("回答送信エラー:", error);
+        }
+      };
+
+      const handleDeleteResponse = async () => {
+        if (!user || !eventId || !myResponse) return;
+        
+        try {
+          const docRef = doc(db, 'events', eventId);
+          const otherResponses = (eventData.responses || []).filter(r => r.uid !== user.uid);
+          
+          await updateDoc(docRef, {
+            responses: otherResponses
+          });
+          
+          setVoterName('');
+          const resetVotes = {};
+          eventData.slots.forEach(slot => { resetVotes[slot.id] = 'ok'; });
+          setVotes(resetVotes);
+          setShowDeleteConfirm(false);
+          
+        } catch (error) {
+          console.error("回答削除エラー:", error);
+        }
+      };
+
+      const handleCopyLink = () => {
+        const baseUrl = window.location.origin + window.location.pathname;
+        const actualUrl = baseUrl + '?eventId=' + eventId;
+        
+        if (navigator.clipboard && window.isSecureContext) {
+          navigator.clipboard.writeText(actualUrl).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          }).catch(err => {
+            fallbackCopyTextToClipboard(actualUrl);
+          });
+        } else {
+          fallbackCopyTextToClipboard(actualUrl);
+        }
+      };
+
+      const fallbackCopyTextToClipboard = (text) => {
+        const textArea = document.createElement("textarea");
+        textArea.value = text;
+        textArea.style.position = "fixed";
+        textArea.style.left = "-999999px";
+        textArea.style.top = "-999999px";
+        document.body.appendChild(textArea);
+        textArea.focus();
+        textArea.select();
+
+        try {
+          if (document.execCommand('copy')) {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          }
+        } catch (err) {} finally {
+          textArea.remove();
+        }
+      };
+
+      const handleJoinEvent = (e) => {
+        e.preventDefault();
+        if (joinEventId.trim()) {
+          setIsInitializing(true);
+          
+          let targetId = joinEventId.trim();
+          try {
+             const url = new URL(targetId);
+             const extractedId = url.searchParams.get('eventId');
+             if (extractedId) targetId = extractedId;
+          } catch(e) {}
+
+          setEventId(targetId);
+          const newUrl = window.location.pathname + '?eventId=' + targetId;
+          try { window.history.pushState({ path: newUrl }, '', newUrl); } catch (err) {}
+        }
+      };
+
+      const addSlot = () => {
+        setEventDetails({
+          ...eventDetails,
+          slots: [...eventDetails.slots, { id: Date.now().toString(), text: '' }]
+        });
+      };
+
+      const updateSlot = (id, text) => {
+        setEventDetails({
+          ...eventDetails,
+          slots: eventDetails.slots.map(slot => slot.id === id ? { ...slot, text } : slot)
+        });
+      };
+
+      const removeSlot = (id) => {
+        setEventDetails({
+          ...eventDetails,
+          slots: eventDetails.slots.filter(slot => slot.id !== id)
+        });
+      };
+
+      const handleTimeShortcut = (id, currentText, timeStr) => {
+        const text = currentText.trim();
+        const spaceIndex = text.search(/[\s　]/); 
+        
+        if (spaceIndex !== -1) {
+          const datePart = text.substring(0, spaceIndex);
+          updateSlot(id, datePart + ' ' + timeStr);
+        } else {
+          updateSlot(id, text + (text ? ' ' : '') + timeStr);
+        }
+      };
+
+      const handleTitleShortcut = (shortcutText) => {
+        const currentTitle = eventDetails.title.trim();
+        setEventDetails({
+          ...eventDetails,
+          title: currentTitle ? `${currentTitle} ${shortcutText}` : shortcutText
+        });
+      };
+
+      const timeShortcuts = [
+        '9:00〜10:00', '10:00〜11:00', '11:00〜12:00',
+        '13:00〜14:00', '14:00〜15:00', '15:00〜16:00', '16:00〜17:00',
+        '18:00〜20:00'
+      ];
+
+      const eventTitleShortcuts = ['打合せ', '懇親会', '定例ミーティング', 'ランチ会'];
+
+      const renderCreateView = () => (
+        <div className="max-w-3xl mx-auto p-4 md:p-6 animate-fade-in space-y-6 md:space-y-8">
+          
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 md:p-8">
+            <h2 className="text-lg font-bold text-gray-800 mb-3 flex items-center gap-2">
+              <Users className="w-5 h-5 text-teal-600" />
+              共有されたイベントに参加する
+            </h2>
+            <form onSubmit={handleJoinEvent} className="flex flex-col md:flex-row gap-3">
+              <input
+                type="text"
+                required
+                placeholder="イベントURL、またはIDを入力"
+                className="w-full md:flex-1 px-4 py-3 rounded-xl border border-gray-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 transition-all outline-none bg-gray-50 focus:bg-white"
+                value={joinEventId}
+                onChange={(e) => setJoinEventId(e.target.value)}
+              />
+              <button
+                type="submit"
+                className="w-full md:w-auto bg-gray-800 hover:bg-black text-white font-bold py-3 px-6 rounded-xl shadow-md transition-all whitespace-nowrap"
+              >
+                開く
+              </button>
+            </form>
+          </div>
+
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 md:p-8">
+            <div className="flex items-center gap-3 mb-6 md:mb-8 border-b border-gray-100 pb-5 md:pb-6">
+              <div className="bg-teal-50 p-3 rounded-xl text-teal-600 shrink-0">
+                <CalendarCheck className="w-6 h-6 md:w-8 md:h-8" />
+              </div>
+              <div>
+                <h1 className="text-xl md:text-2xl font-bold text-gray-800">新規イベントの作成</h1>
+                <p className="text-xs md:text-sm text-gray-500 mt-1">社内ミーティングや飲み会の日程を調整しましょう</p>
+              </div>
+            </div>
+
+            <form onSubmit={handleCreateEvent} className="space-y-6 md:space-y-8">
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  イベント名 <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 transition-all outline-none"
+                  placeholder="例: 第1回 プロジェクト定例ミーティング"
+                  value={eventDetails.title}
+                  onChange={(e) => setEventDetails({ ...eventDetails, title: e.target.value })}
+                />
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {eventTitleShortcuts.map(title => (
+                    <button
+                      key={title}
+                      type="button"
+                      onClick={() => handleTitleShortcut(title)}
+                      className="text-[11px] md:text-xs flex items-center gap-1 bg-white border border-gray-200 text-gray-500 hover:text-teal-600 hover:border-teal-300 hover:bg-teal-50 px-2.5 py-1.5 rounded-md transition-colors shadow-sm"
+                    >
+                      {title}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  回答締切 <span className="text-gray-400 font-normal">(任意)</span>
+                </label>
+                <input
+                  type="date"
+                  className="w-full md:w-auto px-4 py-3 rounded-xl border border-gray-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 transition-all outline-none"
+                  value={eventDetails.deadline || ''}
+                  onChange={(e) => setEventDetails({ ...eventDetails, deadline: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  メモ・詳細事項 <span className="text-gray-400 font-normal">(任意)</span>
+                </label>
+                <textarea
+                  className="w-full px-4 py-3 rounded-xl border border-gray-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 transition-all outline-none min-h-[120px] resize-y"
+                  placeholder="例: 場所は会議室Aです。オンライン参加のリンクは後日共有します。"
+                  value={eventDetails.description}
+                  onChange={(e) => setEventDetails({ ...eventDetails, description: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold text-gray-700 mb-2">
+                  候補日時 <span className="text-red-500">*</span>
+                </label>
+                <div className="space-y-5">
+                  {eventDetails.slots.map((slot, index) => (
+                    <div key={slot.id} className="flex flex-col gap-2">
+                      <div className="flex gap-2 items-center">
+                        <div className="relative w-12 h-[50px] shrink-0 date-picker-wrapper bg-teal-50 hover:bg-teal-100 rounded-xl border border-teal-100 flex items-center justify-center transition-colors cursor-pointer overflow-hidden" title="カレンダーから日付を選ぶ">
+                          <Calendar className="w-5 h-5 text-teal-600 pointer-events-none" />
+                          <input 
+                            type="date" 
+                            className="absolute top-0 left-0 w-full h-full opacity-0 cursor-pointer"
+                            onClick={(e) => {
+                              try {
+                                if (typeof e.target.showPicker === 'function') {
+                                  e.target.showPicker();
+                                }
+                              } catch (err) {}
+                            }}
+                            onChange={(e) => {
+                              if (!e.target.value) return;
+                              const d = new Date(e.target.value);
+                              const dayStr = ['日', '月', '火', '水', '木', '金', '土'][d.getDay()];
+                              const formattedDate = `${d.getMonth() + 1}/${d.getDate()}(${dayStr})`;
+                              
+                              const text = slot.text.trim();
+                              const spaceIndex = text.search(/[\s　]/);
+                              let timePart = " ";
+                              if (spaceIndex !== -1) {
+                                timePart = " " + text.substring(spaceIndex).trim();
+                              }
+                              
+                              updateSlot(slot.id, formattedDate + timePart);
+                              e.target.value = '';
+                            }}
+                          />
+                        </div>
+                        
+                        <input
+                          type="text"
+                          required
+                          className="flex-1 px-4 py-3 h-[50px] rounded-xl border border-gray-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 transition-all outline-none"
+                          placeholder="例: 4/15(月) 13:00〜14:00"
+                          value={slot.text}
+                          onChange={(e) => updateSlot(slot.id, e.target.value)}
+                        />
+                        
+                        {eventDetails.slots.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeSlot(slot.id)}
+                            className="w-12 h-[50px] flex items-center justify-center text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-xl transition-colors shrink-0"
+                          >
+                            <Trash2 className="w-5 h-5" />
+                          </button>
+                        )}
+                      </div>
+                      
+                      <div className="pl-14 flex flex-wrap gap-2">
+                        {timeShortcuts.map(time => (
+                          <button
+                            key={time}
+                            type="button"
+                            onClick={() => handleTimeShortcut(slot.id, slot.text, time)}
+                            className="text-[11px] md:text-xs flex items-center gap-1 bg-white border border-gray-200 text-gray-500 hover:text-teal-600 hover:border-teal-300 hover:bg-teal-50 px-2.5 py-1.5 rounded-md transition-colors shadow-sm"
+                          >
+                            <Clock className="w-3 h-3" /> {time}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={addSlot}
+                  className="mt-4 flex items-center gap-2 text-sm text-teal-600 font-medium hover:text-teal-700 px-3 py-2 rounded-lg hover:bg-teal-50 transition-colors"
+                >
+                  <Plus className="w-4 h-4" /> 候補を追加
+                </button>
+              </div>
+
+              <div className="pt-6 border-t border-gray-100">
+                <button
+                  type="submit"
+                  className="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-4 rounded-xl shadow-md shadow-teal-200 transition-all transform hover:-translate-y-0.5 text-lg"
+                >
+                  日程調整ページを作成する
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      );
+
+      const renderEventView = () => {
+        if (!eventData) return null;
+
+        const responses = eventData.responses || [];
+
+        const getVoteIcon = (vote) => {
+          switch(vote) {
+            case 'ok': return <span className="text-green-500 font-bold text-xl md:text-2xl">〇</span>;
+            case 'maybe': return <span className="text-yellow-500 font-bold text-xl md:text-2xl">△</span>;
+            case 'no': return <span className="text-red-500 font-bold text-xl md:text-2xl">✕</span>;
+            default: return <span className="text-gray-300">-</span>;
+          }
+        };
+
+        const getBestSlots = () => {
+          if (responses.length === 0) return [];
+          const scores = eventData.slots.map(slot => {
+            let score = 0, okCount = 0, maybeCount = 0;
+            responses.forEach(res => {
+              if (res.votes[slot.id] === 'ok') { score += 2; okCount++; }
+              if (res.votes[slot.id] === 'maybe') { score += 1; maybeCount++; }
+            });
+            return { slot, score, okCount, maybeCount };
+          });
+          scores.sort((a, b) => b.score - a.score);
+          if (scores[0].score === 0) return [];
+          return scores.slice(0, 3);
+        };
+
+        const bestSlots = getBestSlots();
+
+        return (
+          <div className="max-w-5xl mx-auto p-3 md:p-6 animate-fade-in">
+            <button 
+              onClick={() => {
+                setEventId(null);
+                setEventData(null);
+                setCurrentView('create');
+                try { window.history.pushState({}, '', window.location.pathname); } catch(e){}
+              }}
+              className="mb-4 flex items-center gap-2 text-gray-500 hover:text-gray-800 transition-colors text-sm font-medium px-2"
+            >
+              <ArrowLeft className="w-4 h-4" /> 新規作成に戻る
+            </button>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-5 md:p-8 mb-6">
+              <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
+                <div className="flex-1">
+                  <h1 className="text-2xl md:text-3xl font-bold text-gray-800 leading-tight">
+                    {eventData.title}
+                  </h1>
+                  {eventData.deadline && (
+                    <div className="mt-3 inline-flex items-center gap-1.5 bg-red-50 text-red-600 px-3 py-1.5 rounded-lg text-sm font-bold border border-red-100">
+                      <Clock className="w-4 h-4" />
+                      回答締切: {new Date(eventData.deadline).toLocaleDateString('ja-JP', { month: 'short', day: 'numeric', weekday: 'short' })}
+                    </div>
+                  )}
+                  {eventData.description && (
+                    <div className="mt-4 text-gray-600 whitespace-pre-wrap bg-gray-50 p-4 rounded-xl border border-gray-100 text-sm md:text-base">
+                      {eventData.description}
+                    </div>
+                  )}
+                </div>
+                
+                <div className="shrink-0 flex flex-col gap-2 w-full lg:w-auto">
+                  <button 
+                    onClick={handleCopyLink}
+                    className="flex items-center justify-center gap-2 px-5 py-3 lg:py-2.5 bg-teal-50 hover:bg-teal-100 text-teal-700 font-bold lg:font-medium rounded-xl transition-colors border border-teal-200 w-full"
+                  >
+                    {copied ? <CheckCircle2 className="w-5 h-5 text-teal-600" /> : <Copy className="w-5 h-5" />}
+                    {copied ? 'コピーしました' : '共有URLをコピー'}
+                  </button>
+                  
+                  <div className="text-center mt-1">
+                    <p className="text-xs text-gray-400">ID: <span className="font-mono">{eventId}</span></p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex border-b border-gray-200 bg-white rounded-t-2xl pt-2 px-2 shadow-sm">
+              <button
+                onClick={() => setActiveTab('answer')}
+                className={`flex-1 py-4 font-bold text-sm md:text-base rounded-t-xl transition-all border-b-[3px] flex items-center justify-center gap-1.5 md:gap-2 ${
+                  activeTab === 'answer' 
+                    ? 'text-teal-600 border-teal-600 bg-teal-50/50' 
+                    : 'text-gray-500 border-transparent hover:text-gray-700 hover:bg-gray-50'
+                }`}
+              >
+                <Calendar className="w-4 h-4 md:w-5 md:h-5" /> 
+                <span>{myResponse ? '回答を修正' : '出欠を入力'}</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('results')}
+                className={`flex-1 py-4 font-bold text-sm md:text-base rounded-t-xl transition-all border-b-[3px] flex items-center justify-center gap-1.5 md:gap-2 ${
+                  activeTab === 'results' 
+                    ? 'text-teal-600 border-teal-600 bg-teal-50/50' 
+                    : 'text-gray-500 border-transparent hover:text-gray-700 hover:bg-gray-50'
+                }`}
+              >
+                <Users className="w-4 h-4 md:w-5 md:h-5" /> 
+                <span>結果を見る</span>
+                {responses.length > 0 && (
+                  <span className="bg-teal-100 text-teal-700 py-0.5 px-2 rounded-full text-xs hidden md:inline-block">
+                    {responses.length}件
+                  </span>
+                )}
+              </button>
+            </div>
+
+            <div className="bg-white rounded-b-2xl shadow-sm border border-gray-100 p-5 md:p-8 border-t-0">
+              
+              {activeTab === 'answer' && (
+                <div className="max-w-2xl mx-auto animate-fade-in">
+                  {myResponse && (
+                    <div className="mb-6 p-4 bg-teal-50 border border-teal-100 rounded-xl flex items-start gap-3 text-sm text-teal-800">
+                      <Edit3 className="w-5 h-5 shrink-0 mt-0.5" />
+                      <p>あなたは既に回答済みです。内容を変更して再送信するか、回答を取り消すことができます。</p>
+                    </div>
+                  )}
+
+                  <form onSubmit={submitResponse} className="space-y-6 md:space-y-8">
+                    <div>
+                      <label className="block text-sm font-semibold text-gray-700 mb-2">
+                        お名前 <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        className="w-full px-4 py-3 md:py-4 rounded-xl border border-gray-200 focus:border-teal-500 focus:ring-2 focus:ring-teal-200 transition-all outline-none bg-gray-50 focus:bg-white text-base md:text-lg"
+                        placeholder="例: 山田 太郎"
+                        value={voterName}
+                        onChange={(e) => setVoterName(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="space-y-3 md:space-y-4">
+                      <label className="block text-sm font-semibold text-gray-700">
+                        各日程の参加可否を選択してください
+                      </label>
+                      <div className="border border-gray-200 rounded-2xl overflow-hidden divide-y divide-gray-100">
+                        {eventData.slots.map((slot) => (
+                          <div key={slot.id} className="p-4 md:p-5 hover:bg-gray-50 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-4">
+                            <div className="font-medium text-gray-800 text-base">{slot.text}</div>
+                            
+                            <div className="flex bg-gray-100 p-1.5 rounded-xl w-full md:w-auto gap-1">
+                              {['ok', 'maybe', 'no'].map((type) => {
+                                const isSelected = votes[slot.id] === type;
+                                const colors = {
+                                  ok: 'text-green-600 hover:text-green-700',
+                                  maybe: 'text-yellow-600 hover:text-yellow-700',
+                                  no: 'text-red-600 hover:text-red-700'
+                                };
+                                const bgColors = {
+                                  ok: 'bg-white shadow-sm border border-gray-200 text-green-600 font-bold',
+                                  maybe: 'bg-white shadow-sm border border-gray-200 text-yellow-600 font-bold',
+                                  no: 'bg-white shadow-sm border border-gray-200 text-red-600 font-bold'
+                                };
+                                const labels = { ok: '〇', maybe: '△', no: '✕' };
+                                
+                                return (
+                                  <button
+                                    key={type}
+                                    type="button"
+                                    onClick={() => setVotes({ ...votes, [slot.id]: type })}
+                                    className={`flex-1 md:w-20 py-3 md:py-2 text-base md:text-sm rounded-lg transition-all flex justify-center items-center ${
+                                      isSelected ? bgColors[type] : `text-gray-500 hover:bg-gray-200 border border-transparent ${colors[type]}`
+                                    }`}
+                                  >
+                                    {labels[type]}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-4 space-y-4">
+                      <button
+                        type="submit"
+                        className="w-full bg-gray-900 hover:bg-black text-white font-bold py-4 rounded-xl shadow-md transition-all transform hover:-translate-y-0.5 text-lg"
+                      >
+                        {myResponse ? '回答を更新する' : '回答を送信する'}
+                      </button>
+
+                      {myResponse && (
+                        <div className="pt-4 border-t border-gray-100 flex flex-col items-center">
+                          {showDeleteConfirm ? (
+                            <div className="bg-red-50 p-4 rounded-xl border border-red-100 w-full text-center animate-fade-in">
+                              <p className="text-red-800 font-bold mb-3 text-sm md:text-base">本当に回答を取り消しますか？</p>
+                              <div className="flex gap-2 justify-center">
+                                <button 
+                                  type="button" 
+                                  onClick={() => setShowDeleteConfirm(false)} 
+                                  className="px-4 py-2.5 bg-white text-gray-600 rounded-lg border border-gray-200 font-medium w-1/2 md:w-auto"
+                                >
+                                  キャンセル
+                                </button>
+                                <button 
+                                  type="button" 
+                                  onClick={handleDeleteResponse} 
+                                  className="px-4 py-2.5 bg-red-600 text-white rounded-lg font-bold w-1/2 md:w-auto"
+                                >
+                                  削除する
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setShowDeleteConfirm(true)}
+                              className="text-red-500 text-sm font-medium hover:text-red-600 hover:bg-red-50 px-4 py-2 rounded-lg transition-colors flex items-center gap-1.5"
+                            >
+                              <Trash className="w-4 h-4" /> 回答を取り消す
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {activeTab === 'results' && (
+                <div className="animate-fade-in">
+                  {responses.length === 0 ? (
+                    <div className="text-center py-16 px-4">
+                      <div className="bg-gray-50 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-4">
+                        <Users className="w-8 h-8 text-gray-300" />
+                      </div>
+                      <h3 className="text-lg font-bold text-gray-700 mb-2">まだ回答がありません</h3>
+                      <p className="text-gray-500 text-sm max-w-sm mx-auto">
+                        URLを共有して、メンバーに日程の入力を依頼しましょう。回答が集まるとここにリアルタイムで表示されます。
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-6 md:space-y-8">
+                      {bestSlots.length > 0 && (
+                        <div className="space-y-3 md:space-y-4">
+                          {/* 最有力候補 */}
+                          <div className="bg-teal-50 border border-teal-100 rounded-2xl p-5 md:p-6 flex flex-col md:flex-row gap-4 md:gap-6 items-start md:items-center">
+                            <div className="bg-teal-600 text-white p-3 rounded-xl shrink-0 hidden md:block">
+                              <CheckCircle2 className="w-6 h-6" />
+                            </div>
+                            <div className="flex-1 w-full">
+                              <p className="text-teal-800 font-bold mb-1 flex items-center gap-2">
+                                <CheckCircle2 className="w-5 h-5 md:hidden" />
+                                現在の最有力候補
+                              </p>
+                              <div className="text-xl md:text-2xl font-black text-teal-900 break-all">
+                                {bestSlots[0].slot.text}
+                              </div>
+                            </div>
+                            <div className="bg-white px-4 py-2.5 rounded-lg border border-teal-100 flex flex-col items-end gap-0.5 shrink-0">
+                              <span className="text-sm font-bold text-green-700">〇 {bestSlots[0].okCount} 人</span>
+                              <span className="text-xs font-bold text-teal-700">〇+△ {bestSlots[0].okCount + bestSlots[0].maybeCount} 人</span>
+                            </div>
+                          </div>
+
+                          {/* 次点の候補 */}
+                          {bestSlots.length > 1 && bestSlots[1].score > 0 && (
+                            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 md:p-5 flex flex-col md:flex-row gap-4 items-start md:items-center">
+                              <div className="bg-slate-300 text-slate-700 p-2.5 rounded-xl shrink-0 hidden md:block">
+                                <CheckCircle2 className="w-5 h-5" />
+                              </div>
+                              <div className="flex-1 w-full">
+                                <p className="text-slate-600 font-bold mb-1 text-sm flex items-center gap-2">
+                                  <CheckCircle2 className="w-4 h-4 md:hidden text-slate-500" />
+                                  次点の候補
+                                </p>
+                                <div className="text-lg md:text-xl font-bold text-slate-800 break-all">
+                                  {bestSlots[1].slot.text}
+                                </div>
+                              </div>
+                              <div className="bg-white px-4 py-2 rounded-lg border border-slate-200 flex flex-col items-end gap-0.5 shrink-0">
+                                <span className="text-sm font-bold text-green-600">〇 {bestSlots[1].okCount} 人</span>
+                                <span className="text-xs font-bold text-teal-600">〇+△ {bestSlots[1].okCount + bestSlots[1].maybeCount} 人</span>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="border border-gray-200 rounded-2xl shadow-sm overflow-x-auto relative">
+                        <table className="w-full text-left border-collapse min-w-max">
+                          <thead>
+                            <tr className="bg-gray-50 text-sm font-bold text-gray-600 border-b border-gray-200">
+                              <th className="p-3 md:p-4 border-r border-gray-200 sticky left-0 bg-gray-50 z-20 w-32 md:w-48 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">候補日時</th>
+                              <th className="p-3 md:p-4 text-center border-r border-gray-200 w-24">集計</th>
+                              {responses.map((res) => (
+                                <th key={res.id} className="p-3 md:p-4 text-center min-w-[100px] border-r border-gray-200 last:border-r-0">
+                                  <div className="truncate w-24 mx-auto text-gray-800" title={res.name}>
+                                    {res.name}
+                                  </div>
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-100">
+                            {eventData.slots.map((slot) => {
+                              let ok = 0, maybe = 0, no = 0;
+                              responses.forEach(res => {
+                                if (res.votes[slot.id] === 'ok') ok++;
+                                else if (res.votes[slot.id] === 'maybe') maybe++;
+                                else if (res.votes[slot.id] === 'no') no++;
+                              });
+
+                              const isBest = bestSlots.length > 0 && bestSlots[0].slot.id === slot.id;
+                              const isSecondBest = bestSlots.length > 1 && bestSlots[1].slot.id === slot.id && bestSlots[1].score > 0;
+
+                              return (
+                                <tr key={slot.id} className={`hover:bg-gray-50/50 transition-colors ${isBest ? 'bg-teal-50/30' : isSecondBest ? 'bg-slate-50/50' : ''}`}>
+                                  <td className={`p-3 md:p-4 font-medium text-gray-800 border-r border-gray-200 sticky left-0 z-10 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] ${isBest ? 'bg-teal-50/90' : isSecondBest ? 'bg-slate-50/90' : 'bg-white'}`}>
+                                    {slot.text}
+                                  </td>
+                                  <td className="p-2 md:p-3 text-center border-r border-gray-200 whitespace-nowrap">
+                                    <div className="flex flex-col items-center gap-1">
+                                      <span className="inline-flex items-center text-green-600 font-bold text-sm md:text-base">〇 {ok}人</span>
+                                      <span className="inline-flex items-center text-teal-600 font-bold text-xs md:text-sm">〇+△ {ok + maybe}人</span>
+                                    </div>
+                                  </td>
+                                  {responses.map((res) => (
+                                    <td key={res.id} className="p-3 md:p-4 text-center border-r border-gray-200 last:border-r-0 bg-white">
+                                      {getVoteIcon(res.votes[slot.id])}
+                                    </td>
+                                  ))}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      };
+
+      return (
+        <>
+          <header className="bg-white border-b border-gray-200 px-4 md:px-6 py-4 flex items-center justify-between mb-4 md:mb-6 shadow-sm sticky top-0 z-30">
+            <div className="flex items-center gap-2 text-teal-600 font-bold text-lg md:text-xl">
+              <Calendar className="w-5 h-5 md:w-6 md:h-6" />
+              <span>TeamSchedule</span>
+            </div>
+            <div className="text-xs md:text-sm font-medium text-gray-500 bg-gray-100 px-3 py-1 rounded-full">
+              社内用ツール
+            </div>
+          </header>
+
+          <main className="px-2 md:px-0">
+            {isInitializing || (eventId && !eventData) ? (
+              <div className="flex flex-col items-center justify-center py-20 text-gray-500">
+                <Loader2 className="w-8 h-8 animate-spin mb-4 text-teal-600" />
+                <p className="font-medium text-sm md:text-base">データを読み込み中...</p>
+              </div>
+            ) : (
+              currentView === 'create' ? renderCreateView() : renderEventView()
+            )}
+          </main>
+        </>
+      );
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
